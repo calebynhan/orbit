@@ -15,4 +15,9 @@ jobs:
           xcode-version: "16.4"
       - run: swift build
       - run: swift test
-      - run: scripts/build-app.sh
+      - run: scripts/build-dmg.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Orbit-dmg
+          path: build/*.dmg
+          if-no-files-found: error
