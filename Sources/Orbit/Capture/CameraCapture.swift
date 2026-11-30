@@ -65,6 +65,27 @@ final class CameraCapture: NSObject, AVCaptureFileOutputRecordingDelegate, @unch
         session.addOutput(movieOutput)
     }
 
+    /// Adds a microphone to the (possibly running) session so the camera file carries the voice too.
+    /// Orbit doesn't play that track; it matches it against the screen file's mic audio to place
+    /// the camera clip exactly (see `AudioSync`). Runs on `sessionQueue`, like start/stop.
+    func addMicrophone(uniqueID: String?) async throws {
+        guard let mic = uniqueID.flatMap(AVCaptureDevice.init(uniqueID:)) ?? AVCaptureDevice.default(for: .audio) else {
+            throw CaptureError.noMicrophone
+        }
+        let input = try AVCaptureDeviceInput(device: mic)
+        let session = self.session
+        let added: Bool = await withCheckedContinuation { continuation in
+            sessionQueue.async {
+                session.beginConfiguration()
+                let canAdd = session.canAddInput(input)
+                if canAdd { session.addInput(input) }
+                session.commitConfiguration()
+                continuation.resume(returning: canAdd)
+            }
+        }
+        guard added else { throw CaptureError.cannotAddInput("microphone") }
+    }
+
     /// Starts the camera. Returns once it's live, without blocking the main thread.
     func startRunning() async {
         let session = self.session
