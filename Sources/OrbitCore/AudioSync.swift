@@ -1,11 +1,10 @@
 @preconcurrency import AVFoundation
-import OrbitCore
 import os
 
 /// Measures exactly where the camera clip sits on the screen recording's timeline by matching
 /// the mic audio both files carry. Start callbacks alone are off by a camera's startup latency
 /// (often 0.1–0.3 s), enough for lips to visibly trail the voice.
-enum AudioSync {
+public enum AudioSync {
     private static let log = Logger(subsystem: "dev.orbit.Orbit", category: "AudioSync")
     private static let sampleRate = 8_000.0
     /// How far from the callback estimate the true offset can be.
@@ -17,7 +16,7 @@ enum AudioSync {
 
     /// - Parameter estimate: offset from the start callbacks (screen time at which camera time 0 occurs).
     /// - Returns: the measured offset, or `nil` when it can't be measured confidently (e.g. silence).
-    static func measureOffset(screen: URL, camera: URL, estimate: Double) async -> Double? {
+    public static func measureOffset(screen: URL, camera: URL, estimate: Double) async -> Double? {
         do {
             let probe = try await samples(of: camera, seconds: analyzedCameraSeconds)
             let reference = try await samples(of: screen, seconds: analyzedCameraSeconds + max(estimate, 0) + searchRadius + 1)
@@ -64,7 +63,7 @@ enum AudioSync {
             ])
             reader.add(output)
             reader.timeRange = CMTimeRange(start: videoStart, duration: CMTime(seconds: seconds, preferredTimescale: 600))
-            guard reader.startReading() else { throw reader.error ?? CaptureError.notRecording }
+            guard reader.startReading() else { throw reader.error ?? AudioSyncError.unreadable(url) }
 
             var result = [Float](repeating: 0, count: Int(seconds * sampleRate))
             while let buffer = output.copyNextSampleBuffer() {
@@ -82,8 +81,18 @@ enum AudioSync {
                     result.replaceSubrange(from..<to, with: chunk[(from - start)..<(to - start)])
                 }
             }
-            if reader.status == .failed { throw reader.error ?? CaptureError.notRecording }
+            if reader.status == .failed { throw reader.error ?? AudioSyncError.unreadable(url) }
             return result
         }.value
+    }
+}
+
+enum AudioSyncError: LocalizedError {
+    case unreadable(URL)
+
+    var errorDescription: String? {
+        switch self {
+        case .unreadable(let url): "Couldn’t read the audio in “\(url.lastPathComponent)”."
+        }
     }
 }
