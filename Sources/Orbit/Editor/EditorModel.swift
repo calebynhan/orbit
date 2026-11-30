@@ -213,25 +213,13 @@ final class EditorModel: ObservableObject {
         tearDown() // release the files before moving them
         window?.orderOut(nil) // feels instant; the window closes properly once the files are gone
 
-        let folder = self.folder
-        let log = Self.log
-        let result = await Task.detached(priority: .userInitiated) { () -> Result<Void, Error> in
-            do {
-                try FileManager.default.trashItem(at: folder, resultingItemURL: nil)
-                return .success(())
-            } catch {
-                log.error("Trash failed (\(error.localizedDescription)); deleting instead")
-                do {
-                    try FileManager.default.removeItem(at: folder)
-                    return .success(())
-                } catch {
-                    return .failure(error)
-                }
-            }
-        }.value
-
-        onDeleted?()
-        if case .failure(let error) = result { Alerts.show(error) }
+        do {
+            try await RecordingTrash.move(folder) // off the main thread, so the app never stalls
+            onDeleted?()
+        } catch {
+            onDeleted?()
+            Alerts.show(error)
+        }
     }
 
     // MARK: Face-cam sources (post-recording)

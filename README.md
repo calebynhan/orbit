@@ -24,6 +24,7 @@
 ## Features
 
 - **⇧⌘5** opens the bar. Pick any shortcut you like.
+  Quit Orbit and ⇧⌘5 opens macOS’s screenshot toolbar again; "Give ⇧⌘5 Back to macOS" in the menu makes that permanent.
 - **Face cam** in a draggable circle. Move, resize, mirror, or re-record it after recording.
 - **Entire screen or an area.** 16:9 lock snaps to an exact 1920 × 1080.
 - **Local.** No account, no upload. Recordings go to `~/Movies/Orbit`.

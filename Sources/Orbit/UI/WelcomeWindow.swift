@@ -51,7 +51,7 @@ final class WelcomeModel: ObservableObject {
     enum Status { case unknown, granted, denied }
 
     @Published var step: Step {
-        didSet { ShortcutStore.welcomeStep = step.rawValue }
+        didSet { onStepChange(step) }
     }
     @Published var shortcut: OrbitCore.KeyboardShortcut
     @Published var isRecordingShortcut = false
@@ -61,6 +61,8 @@ final class WelcomeModel: ObservableObject {
     @Published var macOSOwnsScreenshotShortcut = SystemShortcut.macOSOwnsCommandShift5
     @Published var shortcutError: String?
 
+    /// Saves progress, so a relaunch (e.g. macOS's "Quit & Reopen") resumes at this step.
+    let onStepChange: (Step) -> Void
     /// Called with the chosen shortcut when the user finishes; the app registers it.
     let onFinish: (OrbitCore.KeyboardShortcut) -> Void
     /// Turns the macOS ⌘⇧5 shortcut off; returns an error message on failure.
@@ -69,10 +71,12 @@ final class WelcomeModel: ObservableObject {
     init(
         shortcut: OrbitCore.KeyboardShortcut,
         startAt step: Step = .intro,
+        onStepChange: @escaping (Step) -> Void = { _ in },
         onFinish: @escaping (OrbitCore.KeyboardShortcut) -> Void,
         takeOverSystemShortcut: @escaping () -> String?
     ) {
         self.step = step
+        self.onStepChange = onStepChange
         self.shortcut = shortcut
         self.onFinish = onFinish
         self.takeOverSystemShortcut = takeOverSystemShortcut
@@ -81,7 +85,11 @@ final class WelcomeModel: ObservableObject {
 
     var needsSystemShortcutTakeover: Bool { shortcut.isMacOSScreenshotShortcut && macOSOwnsScreenshotShortcut }
 
+    /// Off only when rendering screenshots of the guide with a staged permission state.
+    var readsSystemPermissions = true
+
     func refreshPermissions() {
+        guard readsSystemPermissions else { return }
         camera = Self.status(AVCaptureDevice.authorizationStatus(for: .video))
         microphone = Self.status(AVCaptureDevice.authorizationStatus(for: .audio))
         screen = ScreenRecorder.hasPermission() ? .granted : .unknown
@@ -96,7 +104,7 @@ final class WelcomeModel: ObservableObject {
         case .screen:
             // Shows the system prompt and adds Orbit to the Screen Recording list. macOS applies it after a relaunch.
             // Remember this step first: macOS's "Quit & Reopen" relaunches Orbit, and the guide resumes here.
-            ShortcutStore.welcomeStep = Step.permissions.rawValue
+            onStepChange(.permissions)
             _ = ScreenRecorder.requestPermission()
             if !ScreenRecorder.hasPermission(), let url = SettingsPane.screenRecording.url { NSWorkspace.shared.open(url) }
             refreshPermissions()

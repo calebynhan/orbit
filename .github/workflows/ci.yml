@@ -15,6 +15,21 @@ jobs:
           xcode-version: "16.4"
       - run: swift build
       - run: swift test
+      - name: Render the welcome guide
+        run: |
+          "$(swift build --show-bin-path)/Orbit" --render-guide build/guide
+          # Also in the log, so the screens can be reviewed without downloading the artifact.
+          for f in build/guide/*.png; do
+            echo "::group::$(basename "$f")"
+            echo "BEGIN-PNG $(basename "$f")"
+            base64 -b 76 -i "$f"
+            echo "END-PNG"
+            echo "::endgroup::"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: welcome-guide
+          path: build/guide
       - run: scripts/build-dmg.sh
       - uses: actions/upload-artifact@v4
         with:
