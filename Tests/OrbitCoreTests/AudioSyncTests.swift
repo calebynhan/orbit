@@ -105,19 +105,21 @@ final class AudioSyncTests: XCTestCase {
         }
     }
 
-    /// A QuickTime movie with a 64×64 Photo-JPEG video track from time 0 and a mono float audio
-    /// track starting at `audioStart`.
+    /// A QuickTime movie with a tiny uncompressed video track from time 0 and a mono float audio
+    /// track starting at `audioStart`. Nothing is encoded: CI's virtual Macs have no working video
+    /// encoder, and a stalled video track holds the audio track up with it.
     private static func writeMovie(to url: URL, duration: Double, audioStart: Double, audio: [Float]) async throws {
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
 
-        let size = 64
-        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: AVVideoCodecType.jpeg,
-            AVVideoWidthKey: size,
-            AVVideoHeightKey: size,
-        ])
+        let size = 16
+        var pixelBuffer: CVPixelBuffer?
+        CVPixelBufferCreate(nil, size, size, kCVPixelFormatType_422YpCbCr8, nil, &pixelBuffer)
+        let frame = try XCTUnwrap(pixelBuffer)
+        var videoFormatOut: CMVideoFormatDescription?
+        CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: frame, formatDescriptionOut: &videoFormatOut)
+        let videoFormat = try XCTUnwrap(videoFormatOut)
+        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: videoFormat)
         videoInput.expectsMediaDataInRealTime = false
-        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: videoInput, sourcePixelBufferAttributes: nil)
 
         var asbd = AudioStreamBasicDescription(
             mSampleRate: rate,
@@ -139,14 +141,12 @@ final class AudioSyncTests: XCTestCase {
         let audioInput = AVAssetWriterInput(mediaType: .audio, outputSettings: nil, sourceFormatHint: audioFormat)
         audioInput.expectsMediaDataInRealTime = false
 
+        guard writer.canAdd(videoInput), writer.canAdd(audioInput) else { throw FixtureError("writer refused an input") }
         writer.add(videoInput)
         writer.add(audioInput)
-        guard writer.startWriting() else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
+        guard writer.startWriting() else { throw writer.error ?? FixtureError("couldn’t start writing") }
         writer.startSession(atSourceTime: .zero)
 
-        var pixelBuffer: CVPixelBuffer?
-        CVPixelBufferCreate(nil, size, size, kCVPixelFormatType_32BGRA, nil, &pixelBuffer)
-        let frame = try XCTUnwrap(pixelBuffer)
         let fps = 30
         let frameCount = Int(duration * Double(fps))
 
@@ -157,12 +157,21 @@ final class AudioSyncTests: XCTestCase {
 
         var nextFrame = 0
         var nextChunk = 0
-        var idleSpins = 0
+        var lastProgress = Date()
         while nextFrame < frameCount || nextChunk < chunks.count {
             var progressed = false
             if nextFrame < frameCount, videoInput.isReadyForMoreMediaData {
-                let time = CMTime(value: CMTimeValue(nextFrame), timescale: CMTimeScale(fps))
-                guard adaptor.append(frame, withPresentationTime: time) else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
+                var timing = CMSampleTimingInfo(
+                    duration: CMTime(value: 1, timescale: CMTimeScale(fps)),
+                    presentationTimeStamp: CMTime(value: CMTimeValue(nextFrame), timescale: CMTimeScale(fps)),
+                    decodeTimeStamp: .invalid
+                )
+                var sample: CMSampleBuffer?
+                CMSampleBufferCreateReadyWithImageBuffer(
+                    allocator: nil, imageBuffer: frame, formatDescription: videoFormat,
+                    sampleTiming: &timing, sampleBufferOut: &sample
+                )
+                guard videoInput.append(try XCTUnwrap(sample)) else { throw writer.error ?? FixtureError("video append failed") }
                 nextFrame += 1
                 progressed = true
             }
@@ -170,16 +179,17 @@ final class AudioSyncTests: XCTestCase {
                 let (start, samples) = chunks[nextChunk]
                 let time = CMTime(seconds: audioStart, preferredTimescale: CMTimeScale(rate)) + CMTime(value: CMTimeValue(start), timescale: CMTimeScale(rate))
                 let buffer = try audioSampleBuffer(samples, format: audioFormat, at: time)
-                guard audioInput.append(buffer) else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
+                guard audioInput.append(buffer) else { throw writer.error ?? FixtureError("audio append failed") }
                 nextChunk += 1
                 progressed = true
             }
-            if writer.status == .failed { throw writer.error ?? CocoaError(.fileWriteUnknown) }
+            if writer.status == .failed { throw writer.error ?? FixtureError("writer failed") }
             if progressed {
-                idleSpins = 0
+                lastProgress = Date()
             } else {
-                idleSpins += 1
-                guard idleSpins < 5_000 else { throw CocoaError(.fileWriteUnknown) } // ~5 s stuck
+                guard Date().timeIntervalSince(lastProgress) < 5 else {
+                    throw FixtureError("writer stuck at video \(nextFrame)/\(frameCount), audio \(nextChunk)/\(chunks.count)")
+                }
                 try await Task.sleep(nanoseconds: 1_000_000)
             }
         }
@@ -188,7 +198,7 @@ final class AudioSyncTests: XCTestCase {
         await withCheckedContinuation { continuation in
             writer.finishWriting { continuation.resume() }
         }
-        guard writer.status == .completed else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
+        guard writer.status == .completed else { throw writer.error ?? FixtureError("writer didn’t finish") }
     }
 
     private static func audioSampleBuffer(_ samples: [Float], format: CMAudioFormatDescription, at time: CMTime) throws -> CMSampleBuffer {
@@ -212,4 +222,9 @@ final class AudioSyncTests: XCTestCase {
         )
         return try XCTUnwrap(status == noErr ? buffer : nil)
     }
+}
+
+private struct FixtureError: LocalizedError {
+    let errorDescription: String?
+    init(_ message: String) { errorDescription = message }
 }
