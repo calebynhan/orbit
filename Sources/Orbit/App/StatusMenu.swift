@@ -122,7 +122,9 @@ final class StatusMenu: NSObject {
         }
 
         menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: "Quit Orbit", action: #selector(quit), keyEquivalent: "q"))
+        // Quitting hands ⇧⌘5 back to macOS (see AppDelegate.applicationWillTerminate); say so.
+        let quitTitle = SystemShortcut.macOSOwnsCommandShift5 ? "Quit Orbit" : "Quit Orbit (⇧⌘5 Goes Back to macOS)"
+        menu.addItem(NSMenuItem(title: quitTitle, action: #selector(quit), keyEquivalent: "q"))
         menu.items.forEach { $0.target = self }
         return menu
     }
@@ -151,7 +153,7 @@ final class StatusMenu: NSObject {
 }
 
 /// "Orbit lives here", under the menu bar icon.
-private struct MenuBarHint: View {
+struct MenuBarHint: View {
     let shortcut: OrbitCore.KeyboardShortcut
 
     var body: some View {

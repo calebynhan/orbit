@@ -1,11 +1,9 @@
 import Foundation
 import OrbitCore
 
-/// Persists the user's chosen global shortcut and first-run state.
+/// Persists the user's chosen global shortcut and who owns ⇧⌘5. First-run state is `WelcomeProgress`.
 enum ShortcutStore {
     private static let shortcutKey = "globalShortcut"
-    static let onboardedKey = "onboardingCompleted"
-    private static let welcomeStepKey = "welcomeStep"
 
     static var shortcut: KeyboardShortcut {
         get {
@@ -22,15 +20,16 @@ enum ShortcutStore {
         }
     }
 
-    static var hasOnboarded: Bool {
-        get { UserDefaults.standard.bool(forKey: onboardedKey) }
-        set { UserDefaults.standard.set(newValue, forKey: onboardedKey) }
+    private static let ownsCommandShift5Key = "orbitOwnsCommandShift5"
+
+    /// The user chose "Use ⇧⌘5 for Orbit" and hasn't given it back. Orbit still hands ⇧⌘5 to
+    /// macOS whenever it quits, and takes it again on launch.
+    static var orbitOwnsCommandShift5: Bool {
+        get { UserDefaults.standard.bool(forKey: ownsCommandShift5Key) }
+        set { UserDefaults.standard.set(newValue, forKey: ownsCommandShift5Key) }
     }
 
-    /// The welcome guide step the user last saw. Granting Screen Recording makes macOS quit and
-    /// reopen Orbit, so the guide resumes here instead of vanishing mid-setup.
-    static var welcomeStep: Int? {
-        get { UserDefaults.standard.object(forKey: welcomeStepKey) as? Int }
-        set { UserDefaults.standard.set(newValue, forKey: welcomeStepKey) }
+    static var hasRecordedCommandShift5Choice: Bool {
+        UserDefaults.standard.object(forKey: ownsCommandShift5Key) != nil
     }
 }

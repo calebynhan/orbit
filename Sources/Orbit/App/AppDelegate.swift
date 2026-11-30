@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// Set while quitting (including macOS's "Quit & Reopen" after a permission is granted), so
     /// windows closing on the way out don't count as the user finishing the welcome guide.
     private var isTerminating = false
+    private let welcomeProgress = WelcomeProgress(stepCount: WelcomeModel.Step.allCases.count)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -26,15 +27,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         coordinator.onPhaseChange = { [weak statusMenu] phase in statusMenu?.update(for: phase) }
         coordinator.onFinished = { [weak self] folder in self?.openEditor(for: folder) }
 
+        reclaimScreenshotShortcutIfWanted() // before registering, so ⇧⌘5 is free for Orbit
         registerHotKey(ShortcutStore.shortcut)
-        if ShortcutStore.hasOnboarded {
+        switch welcomeProgress.launchAction() {
+        case .showGuide(let step):
+            showWelcome(at: WelcomeModel.Step(rawValue: step))
+        case .pointAtMenuBar:
             // Give the status item a moment to land in the menu bar before pointing at it.
             Task { [weak statusMenu] in
                 try? await Task.sleep(for: .milliseconds(500))
                 statusMenu?.showHint()
             }
-        } else {
-            showWelcome(resuming: true)
         }
     }
 
@@ -45,12 +48,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return .terminateNow
     }
 
+    /// Quitting Orbit always leaves ⇧⌘5 working: macOS's screenshot toolbar comes back.
+    func applicationWillTerminate(_ notification: Notification) {
+        let change = ScreenshotShortcutOwnership.onQuit(
+            orbitWantsIt: ShortcutStore.orbitOwnsCommandShift5,
+            macOSHasIt: SystemShortcut.macOSOwnsCommandShift5
+        )
+        if change == .giveBackToMacOS { try? SystemShortcut.setMacOSShortcut(enabled: true) }
+    }
+
     /// Opening Orbit again while it's running (Finder, Spotlight, Launchpad): show where it is.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !ShortcutStore.hasOnboarded {
-            showWelcome(resuming: true)
-        } else if !flag {
-            statusMenu?.showHint()
+        switch welcomeProgress.reopenAction(hasVisibleWindows: flag) {
+        case .showGuide(let step): showWelcome(at: WelcomeModel.Step(rawValue: step))
+        case .pointAtMenuBar: statusMenu?.showHint()
+        case nil: break
         }
         return true
     }
@@ -75,17 +87,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     // MARK: Welcome guide
 
-    /// - Parameter resuming: continue from the step the user last saw (e.g. after macOS relaunched
-    ///   Orbit for Screen Recording) instead of starting over.
-    private func showWelcome(resuming: Bool = false) {
+    /// - Parameter step: where to start, e.g. the step the user was on when macOS relaunched Orbit
+    ///   for Screen Recording. `nil` starts from the beginning.
+    private func showWelcome(at step: WelcomeModel.Step? = nil) {
         if welcome == nil {
-            let saved = resuming ? ShortcutStore.welcomeStep.flatMap(WelcomeModel.Step.init(rawValue:)) : nil
+            let progress = welcomeProgress
             let model = WelcomeModel(
                 shortcut: ShortcutStore.shortcut,
-                startAt: saved ?? .intro,
+                startAt: step ?? .intro,
+                onStepChange: { progress.stepShown($0.rawValue) },
                 onFinish: { [weak self] shortcut in
-                    ShortcutStore.hasOnboarded = true
-                    ShortcutStore.welcomeStep = nil
+                    progress.finished()
                     self?.applyShortcut(shortcut)
                     self?.welcome?.close()
                     self?.welcome = nil
@@ -130,11 +142,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
+    /// Orbit hands ⇧⌘5 back to macOS when it quits; take it again if the user still wants it.
+    private func reclaimScreenshotShortcutIfWanted() {
+        let macOSHasIt = SystemShortcut.macOSOwnsCommandShift5
+        let usesCommandShift5 = ShortcutStore.shortcut.isMacOSScreenshotShortcut
+        // Versions before this one didn't record the choice; macOS's shortcut being off while
+        // Orbit uses ⇧⌘5 means Orbit took it.
+        if !ShortcutStore.hasRecordedCommandShift5Choice, !macOSHasIt, usesCommandShift5 {
+            ShortcutStore.orbitOwnsCommandShift5 = true
+        }
+        let change = ScreenshotShortcutOwnership.onLaunch(
+            orbitWantsIt: ShortcutStore.orbitOwnsCommandShift5,
+            macOSHasIt: macOSHasIt,
+            orbitUsesCommandShift5: usesCommandShift5
+        )
+        if change == .takeFromMacOS { try? SystemShortcut.setMacOSShortcut(enabled: false) }
+    }
+
     /// Returns an error message on failure.
     @discardableResult
     private func setMacOSShortcut(enabled: Bool) -> String? {
         do {
             try SystemShortcut.setMacOSShortcut(enabled: enabled)
+            // Remember the choice: Orbit hands ⇧⌘5 back on quit and takes it again on launch.
+            ShortcutStore.orbitOwnsCommandShift5 = !enabled
             statusMenu?.refresh()
             return nil
         } catch {
@@ -172,11 +203,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow else { return }
         if window === welcome?.window {
-            if !isTerminating {
-                // Closing the guide counts as done; it's in the menu if they want it back.
-                ShortcutStore.hasOnboarded = true
-                ShortcutStore.welcomeStep = nil
-            }
+            welcomeProgress.guideClosed(byQuitting: isTerminating)
             welcome = nil
         }
         editors.filter { $0.window === window }.forEach { $0.tearDown() }

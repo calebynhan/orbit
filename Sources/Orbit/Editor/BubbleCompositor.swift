@@ -24,16 +24,6 @@ final class OverlaySettingsStore: @unchecked Sendable {
     }
 }
 
-/// A counter shared between the caller's thread and the render queue.
-private final class RequestGeneration: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value = 0
-
-    var current: Int { lock.withLock { value } }
-
-    func bump() { lock.withLock { value += 1 } }
-}
-
 /// Composition instruction carrying everything the compositor needs for one recording.
 final class BubbleInstruction: NSObject, AVVideoCompositionInstructionProtocol {
     let timeRange: CMTimeRange
@@ -83,7 +73,7 @@ final class BubbleCompositor: NSObject, AVVideoCompositing {
     func startRequest(_ request: AVAsynchronousVideoCompositionRequest) {
         let requested = generation.current
         renderQueue.async {
-            guard requested == self.generation.current else {
+            guard self.generation.isCurrent(requested) else {
                 request.finishCancelledRequest()
                 return
             }
