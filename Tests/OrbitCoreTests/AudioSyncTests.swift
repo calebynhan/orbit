@@ -173,6 +173,7 @@ final class AudioSyncTests: XCTestCase {
                 )
                 guard videoInput.append(try XCTUnwrap(sample)) else { throw writer.error ?? FixtureError("video append failed") }
                 nextFrame += 1
+                if nextFrame == frameCount { videoInput.markAsFinished() }
                 progressed = true
             }
             if nextChunk < chunks.count, audioInput.isReadyForMoreMediaData {
@@ -181,6 +182,9 @@ final class AudioSyncTests: XCTestCase {
                 let buffer = try audioSampleBuffer(samples, format: audioFormat, at: time)
                 guard audioInput.append(buffer) else { throw writer.error ?? FixtureError("audio append failed") }
                 nextChunk += 1
+                // Say so the moment a track runs out: until then the writer holds the other track
+                // back, waiting for more of this one to interleave with it, and both stall.
+                if nextChunk == chunks.count { audioInput.markAsFinished() }
                 progressed = true
             }
             if writer.status == .failed { throw writer.error ?? FixtureError("writer failed") }
@@ -193,8 +197,6 @@ final class AudioSyncTests: XCTestCase {
                 try await Task.sleep(nanoseconds: 1_000_000)
             }
         }
-        videoInput.markAsFinished()
-        audioInput.markAsFinished()
         await withCheckedContinuation { continuation in
             writer.finishWriting { continuation.resume() }
         }
