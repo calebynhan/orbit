@@ -8,6 +8,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var hotKey: HotKey?
     private var editors: [EditorWindowController] = []
     private var welcome: WelcomeWindowController?
+    /// Set while quitting (including macOS's "Quit & Reopen" after a permission is granted), so
+    /// windows closing on the way out don't count as the user finishing the welcome guide.
+    private var isTerminating = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -24,10 +27,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         coordinator.onFinished = { [weak self] folder in self?.openEditor(for: folder) }
 
         registerHotKey(ShortcutStore.shortcut)
-        if !ShortcutStore.hasOnboarded { showWelcome() }
+        if ShortcutStore.hasOnboarded {
+            // Give the status item a moment to land in the menu bar before pointing at it.
+            Task { [weak statusMenu] in
+                try? await Task.sleep(for: .milliseconds(500))
+                statusMenu?.showHint()
+            }
+        } else {
+            showWelcome(resuming: true)
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        isTerminating = true
+        return .terminateNow
+    }
+
+    /// Opening Orbit again while it's running (Finder, Spotlight, Launchpad): show where it is.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !ShortcutStore.hasOnboarded {
+            showWelcome(resuming: true)
+        } else if !flag {
+            statusMenu?.showHint()
+        }
+        return true
+    }
 
     // MARK: Shortcut
 
@@ -49,15 +75,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     // MARK: Welcome guide
 
-    private func showWelcome() {
+    /// - Parameter resuming: continue from the step the user last saw (e.g. after macOS relaunched
+    ///   Orbit for Screen Recording) instead of starting over.
+    private func showWelcome(resuming: Bool = false) {
         if welcome == nil {
+            let saved = resuming ? ShortcutStore.welcomeStep.flatMap(WelcomeModel.Step.init(rawValue:)) : nil
             let model = WelcomeModel(
                 shortcut: ShortcutStore.shortcut,
+                startAt: saved ?? .intro,
                 onFinish: { [weak self] shortcut in
                     ShortcutStore.hasOnboarded = true
+                    ShortcutStore.welcomeStep = nil
                     self?.applyShortcut(shortcut)
                     self?.welcome?.close()
                     self?.welcome = nil
+                    self?.statusMenu?.showHint()
                 },
                 takeOverSystemShortcut: { [weak self] in self?.setMacOSShortcut(enabled: false) }
             )
@@ -67,6 +99,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         NSApp.setActivationPolicy(.regular)
         welcome?.showWindow(nil)
+        // After "Quit & Reopen", System Settings is still the active app and macOS may refuse to
+        // activate Orbit, which left the guide hidden behind it. Put the window in front regardless.
+        welcome?.window?.orderFrontRegardless()
         NSApp.activate()
     }
 
@@ -137,7 +172,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow else { return }
         if window === welcome?.window {
-            ShortcutStore.hasOnboarded = true // closing the guide counts as done; it's in the menu if they want it back
+            if !isTerminating {
+                // Closing the guide counts as done; it's in the menu if they want it back.
+                ShortcutStore.hasOnboarded = true
+                ShortcutStore.welcomeStep = nil
+            }
             welcome = nil
         }
         editors.filter { $0.window === window }.forEach { $0.tearDown() }

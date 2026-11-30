@@ -1,5 +1,6 @@
 import AppKit
 import OrbitCore
+import SwiftUI
 
 /// Menu bar item. Idle: a menu. Recording: a red stop button with elapsed time (like macOS's own).
 @MainActor
@@ -10,6 +11,8 @@ final class StatusMenu: NSObject {
     private let showWelcome: () -> Void
     private let setOrbitOwnsShortcut: (Bool) -> Void
     private var clock: Timer?
+    private var hint: NSPopover?
+    private var hintTimer: Timer?
 
     /// - Parameter setOrbitOwnsShortcut: `true` = take ⌘⇧5 from macOS, `false` = give it back.
     init(coordinator: RecordingCoordinator, openRecording: @escaping () -> Void, showWelcome: @escaping () -> Void, setOrbitOwnsShortcut: @escaping (Bool) -> Void) {
@@ -26,7 +29,34 @@ final class StatusMenu: NSObject {
         if !coordinator.isRecording, !coordinator.isBusy { showIdle() }
     }
 
+    /// Points at the menu bar icon, so a menu-bar-only app doesn't seem to vanish after launch.
+    /// Closes itself after a few seconds or on the next click.
+    func showHint() {
+        guard !coordinator.isRecording, !coordinator.isBusy, let button = item.button, button.window != nil else { return }
+        closeHint()
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.animates = true
+        popover.appearance = NSAppearance(named: .darkAqua)
+        popover.contentViewController = NSHostingController(rootView: MenuBarHint(shortcut: ShortcutStore.shortcut))
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        hint = popover
+        let timer = Timer(timeInterval: 6, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.closeHint() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        hintTimer = timer
+    }
+
+    private func closeHint() {
+        hintTimer?.invalidate()
+        hintTimer = nil
+        hint?.performClose(nil)
+        hint = nil
+    }
+
     func update(for phase: RecordingCoordinator.Phase) {
+        closeHint()
         switch phase {
         case .idle, .choosing: showIdle()
         case .recording(let startedAt): showRecording(since: startedAt)
@@ -117,5 +147,22 @@ final class StatusMenu: NSObject {
         return total >= 3600
             ? String(format: "%d:%02d:%02d", total / 3600, (total / 60) % 60, total % 60)
             : String(format: "%d:%02d", total / 60, total % 60)
+    }
+}
+
+/// "Orbit lives here", under the menu bar icon.
+private struct MenuBarHint: View {
+    let shortcut: OrbitCore.KeyboardShortcut
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Orbit lives up here").font(.system(size: 13, weight: .semibold))
+            Text("Press \(shortcut.displayString) to record, or click this icon.")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .fixedSize()
     }
 }

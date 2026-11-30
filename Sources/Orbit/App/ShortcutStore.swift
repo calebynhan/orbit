@@ -5,6 +5,7 @@ import OrbitCore
 enum ShortcutStore {
     private static let shortcutKey = "globalShortcut"
     static let onboardedKey = "onboardingCompleted"
+    private static let welcomeStepKey = "welcomeStep"
 
     static var shortcut: KeyboardShortcut {
         get {
@@ -24,5 +25,12 @@ enum ShortcutStore {
     static var hasOnboarded: Bool {
         get { UserDefaults.standard.bool(forKey: onboardedKey) }
         set { UserDefaults.standard.set(newValue, forKey: onboardedKey) }
+    }
+
+    /// The welcome guide step the user last saw. Granting Screen Recording makes macOS quit and
+    /// reopen Orbit, so the guide resumes here instead of vanishing mid-setup.
+    static var welcomeStep: Int? {
+        get { UserDefaults.standard.object(forKey: welcomeStepKey) as? Int }
+        set { UserDefaults.standard.set(newValue, forKey: welcomeStepKey) }
     }
 }
