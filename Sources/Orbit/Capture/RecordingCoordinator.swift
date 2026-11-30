@@ -87,6 +87,8 @@ final class RecordingCoordinator: ObservableObject {
     private var trackRecorder = BubbleTrackRecorder()
     private var screenStartTime: CFTimeInterval = 0
     private var cameraStartTime: CFTimeInterval?
+    /// The camera file also has the mic, so the clip can be lined up with the voice by sound.
+    private var cameraHasMicrophone = false
     private var projectFolder: URL?
     /// Global rect the bubble's position is normalized against (the recorded area).
     private var recordingArea: CGRect = .zero
@@ -265,12 +267,23 @@ final class RecordingCoordinator: ObservableObject {
         areaOverlay?.showRecordingOutline()
         setPhase(.finishing)
 
+        let micID = MicrophoneSource.resolve(microphoneID, among: microphones)
+        cameraHasMicrophone = false
+        if let camera, microphoneOn {
+            do {
+                try await camera.addMicrophone(uniqueID: micID)
+                cameraHasMicrophone = true
+            } catch {
+                Self.log.error("Camera file won't carry the mic; lip sync falls back to timing: \(error.localizedDescription)")
+            }
+        }
+
         let recorder = ScreenRecorder()
         let options = ScreenRecordingOptions(
             displayID: selectedDisplayID,
             outputURL: folder.appendingPathComponent("screen.mov"),
             microphone: microphoneOn,
-            microphoneID: MicrophoneSource.resolve(microphoneID, among: microphones),
+            microphoneID: micID,
             systemAudio: systemAudioOn,
             framesPerSecond: Int32(framesPerSecond),
             sourceRect: captureMode == .selection ? SelectionGeometry.sourceRect(selection: area, display: display) : nil,
@@ -363,12 +376,18 @@ final class RecordingCoordinator: ObservableObject {
             setPhase(.idle)
             return
         }
-        let cameraSource = cameraFile.map { file in
-            CameraSource(
-                file: file,
-                offset: CameraPlacement.offset(cameraStart: cameraStartTime ?? screenStartTime, screenStart: screenStartTime),
-                includeAudio: false
-            )
+        var cameraSource: CameraSource?
+        if let cameraFile {
+            var offset = CameraPlacement.offset(cameraStart: cameraStartTime ?? screenStartTime, screenStart: screenStartTime)
+            if cameraHasMicrophone, let measured = await AudioSync.measureOffset(
+                screen: folder.appendingPathComponent("screen.mov"),
+                camera: folder.appendingPathComponent(cameraFile),
+                estimate: offset
+            ) {
+                offset = measured
+            }
+            // The camera's own mic track is only for syncing; the voice plays from the screen file.
+            cameraSource = CameraSource(file: cameraFile, offset: offset, includeAudio: false)
         }
         let project = RecordingProject(
             createdAt: Date(),
@@ -381,6 +400,7 @@ final class RecordingCoordinator: ObservableObject {
         screenRecorder = nil
         projectFolder = nil
         cameraStartTime = nil
+        cameraHasMicrophone = false
         setPhase(.idle)
 
         do {

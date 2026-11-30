@@ -50,7 +50,9 @@ final class WelcomeModel: ObservableObject {
     enum Permission { case camera, microphone, screen }
     enum Status { case unknown, granted, denied }
 
-    @Published var step: Step = .intro
+    @Published var step: Step {
+        didSet { ShortcutStore.welcomeStep = step.rawValue }
+    }
     @Published var shortcut: OrbitCore.KeyboardShortcut
     @Published var isRecordingShortcut = false
     @Published var camera: Status = .unknown
@@ -64,7 +66,13 @@ final class WelcomeModel: ObservableObject {
     /// Turns the macOS ⌘⇧5 shortcut off; returns an error message on failure.
     let takeOverSystemShortcut: () -> String?
 
-    init(shortcut: OrbitCore.KeyboardShortcut, onFinish: @escaping (OrbitCore.KeyboardShortcut) -> Void, takeOverSystemShortcut: @escaping () -> String?) {
+    init(
+        shortcut: OrbitCore.KeyboardShortcut,
+        startAt step: Step = .intro,
+        onFinish: @escaping (OrbitCore.KeyboardShortcut) -> Void,
+        takeOverSystemShortcut: @escaping () -> String?
+    ) {
+        self.step = step
         self.shortcut = shortcut
         self.onFinish = onFinish
         self.takeOverSystemShortcut = takeOverSystemShortcut
@@ -87,6 +95,8 @@ final class WelcomeModel: ObservableObject {
             Task { _ = await AVCaptureDevice.requestAccess(for: .audio); refreshPermissions() }
         case .screen:
             // Shows the system prompt and adds Orbit to the Screen Recording list. macOS applies it after a relaunch.
+            // Remember this step first: macOS's "Quit & Reopen" relaunches Orbit, and the guide resumes here.
+            ShortcutStore.welcomeStep = Step.permissions.rawValue
             _ = ScreenRecorder.requestPermission()
             if !ScreenRecorder.hasPermission(), let url = SettingsPane.screenRecording.url { NSWorkspace.shared.open(url) }
             refreshPermissions()
@@ -186,9 +196,9 @@ struct WelcomeView: View {
     private var subtitle: String? {
         switch model.step {
         case .intro: "Your face, anywhere. Even after you stop."
-        case .permissions: nil
+        case .permissions: model.screen == .granted ? nil : "macOS reopens Orbit after Screen. You’ll land back here."
         case .shortcut: model.shortcutError ?? (model.isRecordingShortcut ? "Press keys" : "Click the box")
-        case .howTo: "Opens the bar. Press again to stop."
+        case .howTo: "Opens the bar. Press again to stop.\nOrbit lives in your menu bar, top right."
         }
     }
 

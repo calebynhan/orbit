@@ -92,9 +92,11 @@ enum CompositionBuilder {
         try track.insertTimeRange(CMTimeRange(start: sourceStart, duration: length), of: video, at: insertAt)
 
         if source.includeAudio {
+            // Same source time as the video, not the audio track's own first sample: the two tracks
+            // rarely start at the same instant, and lining up their starts would put the voice out
+            // of step with the lips. `insert` trims to the audio that exists and keeps the sync.
             for audio in try await asset.loadTracks(withMediaType: .audio) {
-                let audioStart = try await audio.load(.timeRange).start + seconds(placement.sourceStart)
-                try await insert(audio, from: audioStart, duration: length, at: insertAt, into: composition)
+                try await insert(audio, from: sourceStart, duration: length, at: insertAt, into: composition)
             }
         }
         return (track.trackID, transform, CMTimeRange(start: insertAt, duration: length))

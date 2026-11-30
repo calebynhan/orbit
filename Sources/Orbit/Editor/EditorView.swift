@@ -253,7 +253,7 @@ private struct OverlayControls: View {
             Label("Delete", systemImage: "trash")
         }
         .keyboardShortcut(.delete, modifiers: .command)
-        .disabled(model.isExporting || model.isRecordingTake)
+        .disabled(model.isExporting || model.isRecordingTake || model.isDeleting)
         .help("Move this recording to the Trash (⌘⌫)")
     }
 
