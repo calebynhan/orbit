@@ -24,6 +24,16 @@ final class OverlaySettingsStore: @unchecked Sendable {
     }
 }
 
+/// A counter shared between the caller's thread and the render queue.
+private final class RequestGeneration: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+
+    var current: Int { lock.withLock { value } }
+
+    func bump() { lock.withLock { value += 1 } }
+}
+
 /// Composition instruction carrying everything the compositor needs for one recording.
 final class BubbleInstruction: NSObject, AVVideoCompositionInstructionProtocol {
     let timeRange: CMTimeRange
@@ -57,6 +67,9 @@ final class BubbleCompositor: NSObject, AVVideoCompositing {
     private static let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
 
     private let renderQueue = DispatchQueue(label: "orbit.compositor", qos: .userInitiated)
+    /// Bumped by `cancelAllPendingVideoCompositionRequests`; queued requests from an older
+    /// generation are dropped instead of rendered.
+    private let generation = RequestGeneration()
 
     let sourcePixelBufferAttributes: [String: any Sendable]? = [
         kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
@@ -68,7 +81,12 @@ final class BubbleCompositor: NSObject, AVVideoCompositing {
     func renderContextChanged(_ newRenderContext: AVVideoCompositionRenderContext) {}
 
     func startRequest(_ request: AVAsynchronousVideoCompositionRequest) {
+        let requested = generation.current
         renderQueue.async {
+            guard requested == self.generation.current else {
+                request.finishCancelledRequest()
+                return
+            }
             do {
                 request.finish(withComposedVideoFrame: try Self.render(request))
             } catch {
@@ -78,7 +96,11 @@ final class BubbleCompositor: NSObject, AVVideoCompositing {
         }
     }
 
-    func cancelAllPendingVideoCompositionRequests() {}
+    /// AVFoundation calls this when the player item goes away (closing or deleting a recording)
+    /// or seeks, and waits for queued requests. Drop them rather than rendering every one.
+    func cancelAllPendingVideoCompositionRequests() {
+        generation.bump()
+    }
 
     private enum RenderError: Error {
         case badInstruction, missingScreenFrame, noOutputBuffer

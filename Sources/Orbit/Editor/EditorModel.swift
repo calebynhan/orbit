@@ -30,6 +30,8 @@ final class EditorModel: ObservableObject {
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
     private var take: FaceCamTake?
+    /// Set once the window is closing or the recording is being deleted; late async work bails out.
+    private var isTornDown = false
 
     private struct FaceCamTake {
         let capture: CameraCapture
@@ -80,6 +82,7 @@ final class EditorModel: ObservableObject {
         let store = OverlaySettingsStore(settings: project.overlay, track: project.bubbleTrack)
         do {
             let editable = try await CompositionBuilder.build(project: project, folder: folder, store: store)
+            guard !isTornDown else { return }
             let item = AVPlayerItem(asset: editable.composition)
             item.videoComposition = editable.videoComposition
             let resumeAt = player.currentTime()
@@ -167,36 +170,68 @@ final class EditorModel: ObservableObject {
 
     // MARK: Delete
 
-    /// Called after the recording has been moved to the Trash, so the window can close.
+    /// The editor window, for attaching the delete confirmation as a sheet.
+    weak var window: NSWindow?
+    /// Called once the recording is gone, so the window can close.
     var onDeleted: (() -> Void)?
+    @Published private(set) var isDeleting = false
 
     /// Asks, then moves the whole recording folder to the Trash.
+    ///
+    /// The question is a sheet on the editor window: an app-modal alert could end up behind
+    /// other windows (or on another Space) and block the whole app while it waited unseen.
+    /// The file work runs off the main thread so the app never beachballs.
     func deleteRecording() {
+        guard !isDeleting, window?.attachedSheet == nil else { return }
+        player.pause()
         let alert = NSAlert()
         alert.messageText = "Delete this recording?"
         alert.informativeText = "“\(folder.lastPathComponent)” will be moved to the Trash."
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Move to Trash")
         alert.addButton(withTitle: "Cancel")
-        // In front of every other app, even when the editor is behind one.
+        alert.buttons.first?.hasDestructiveAction = true
+        guard let window, window.isVisible else {
+            NSApp.activate()
+            if alert.runModal() == .alertFirstButtonReturn { Task { await moveToTrash() } }
+            return
+        }
+        window.makeKeyAndOrderFront(nil)
         NSApp.activate()
-        alert.window.level = .floating
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-
-        tearDown() // release the files before moving them
-        do {
-            try FileManager.default.trashItem(at: folder, resultingItemURL: nil)
-        } catch {
-            Self.log.error("Trash failed (\(error.localizedDescription)); deleting instead")
-            do {
-                try FileManager.default.removeItem(at: folder)
-            } catch {
-                Alerts.show(error)
-                return
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard response == .alertFirstButtonReturn else { return }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                Task { await self.moveToTrash() }
             }
         }
-        // Close on the next turn of the run loop, outside the button's action.
-        DispatchQueue.main.async { [onDeleted] in onDeleted?() }
+    }
+
+    private func moveToTrash() async {
+        guard !isDeleting else { return }
+        isDeleting = true
+        tearDown() // release the files before moving them
+        window?.orderOut(nil) // feels instant; the window closes properly once the files are gone
+
+        let folder = self.folder
+        let log = Self.log
+        let result = await Task.detached(priority: .userInitiated) { () -> Result<Void, Error> in
+            do {
+                try FileManager.default.trashItem(at: folder, resultingItemURL: nil)
+                return .success(())
+            } catch {
+                log.error("Trash failed (\(error.localizedDescription)); deleting instead")
+                do {
+                    try FileManager.default.removeItem(at: folder)
+                    return .success(())
+                } catch {
+                    return .failure(error)
+                }
+            }
+        }.value
+
+        onDeleted?()
+        if case .failure(let error) = result { Alerts.show(error) }
     }
 
     // MARK: Face-cam sources (post-recording)
@@ -299,6 +334,7 @@ final class EditorModel: ObservableObject {
     }
 
     func tearDown() {
+        isTornDown = true
         player.pause()
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
